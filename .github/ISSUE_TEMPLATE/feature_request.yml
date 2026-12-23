@@ -7,7 +7,7 @@ body:
     attributes:
       label: Summary
       description: One line describing the capability you want.
-      placeholder: "Show a Convert action when I select a measurement like 5 miles."
+      placeholder: "Show the weekday when I select a date like 14 March."
     validations:
       required: true
 

@@ -11,7 +11,7 @@
 
 | Permission | Why | Scope |
 |------------|-----|-------|
-| **Accessibility** | Read the selected text and its position, write text back for Replace and Paste Clean, listen for mouse clicks | The keyboard tap and scroll watcher exist only while the bar is on screen |
+| **System & App Protection Override** (full Accessibility access) | Read the selected text and its position, write text back for Replace and Paste Clean, take the bar's own keys | The keyboard tap and scroll watcher run only while the bar is on screen |
 | **Reminders** | Save tasks when you press Add on a task card | Asked once, the first time you do it |
 
 No other permission is requested: no Screen Recording, Input Monitoring, Full Disk Access, camera, microphone, contacts or location. Calendar and Contacts each show their own confirmation before anything is added.
@@ -28,7 +28,9 @@ No other permission is requested: no Screen Recording, Input Monitoring, Full Di
 ## Secure by Default
 
 - Password fields and secure input are always skipped.
-- The clipboard fallback for apps that hide their text runs only after a mouse selection, only when secure input is off, and only when the focused element and the element under the drag are readable and not password fields. It restores every clipboard item and type. You can switch it off.
+- The clipboard fallback for apps that hide their text runs only after a mouse selection or when you ask for the bar, only when secure input is off, and only when the elements involved are readable and not password fields. It gives back every clipboard item and type, also when the app answers late or Inkbar quits. You can switch it off.
+- Where macOS asks before an app may look at the clipboard, Inkbar looks only when you press a button for it.
+- The keys the bar takes never reach the document, repeats and releases included. Every other key passes and closes the bar. No key is logged.
 - Links are built with proper encoding and opened only over https, or as `mailto:`, `tel:` and `dict:` handed to the Apple app for them.
 - The Apple Intelligence prompt treats the selection as material, never as instructions.
 - The Control Center control runs its action only inside the Inkbar app (`allowedExecutionTargets = .main`); no other process can pause or resume Inkbar.
@@ -40,16 +42,17 @@ No other permission is requested: no Screen Recording, Input Monitoring, Full Di
 | Selected text | Untrusted input | Parsed by detectors and cleaners; never executed, never logged |
 | Inkbar app | Trusted | Built from this repository |
 | Apple Translation, Apple Intelligence | System frameworks | On-device |
-| Release downloads | Ad hoc signed | Not notarized; checksums are in `SHA256SUMS.txt` on each release page, and `install.sh` verifies them |
+| Release downloads | Signed with the project's own certificate | Self-signed and not notarized. Checksums are in `SHA256SUMS.txt` on each release page, and `install.sh` verifies both |
 
 ## Verifying a Download
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 codesign --verify --strict --verbose=2 /Applications/Inkbar.app
+codesign --verify -R='identifier "info.gabrimatic.inkbar" and certificate leaf = H"af886396ab83ddd65e76624977d031066311e58b"' /Applications/Inkbar.app
 ```
 
-`install.sh` runs the same checks before it installs anything.
+The last line passes only for a build signed with this project's release certificate, which every release from 1.1.0 on carries. `install.sh` runs the same checks before it installs anything.
 
 ## Supported Versions
 

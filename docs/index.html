@@ -61,7 +61,7 @@ footer a{text-underline-offset:3px}
 <header>
 <img src="icon.png" alt="" width="112" height="112">
 <h1>Inkbar</h1>
-<p class="line">Select text in any Mac app and get a bar of actions for it: copy, search, translate, open a link, do a sum, look up a word, add it to your calendar, and more.</p>
+<p class="line">Select text in any Mac app and get a bar of actions for it: copy, search, translate, open a link, do a sum, convert an amount, add it to your calendar, and more.</p>
 <div class="actions">
 <a class="button primary" href="https://github.com/gabrimatic/inkbar/releases/latest">Download</a>
 <a class="button" href="https://github.com/gabrimatic/inkbar">View on GitHub</a>
@@ -72,23 +72,23 @@ footer a{text-underline-offset:3px}
 <h2>What it does</h2>
 <p class="lead">A bar appears just above your selection and never takes focus from the app you are typing in. Apple Translation and Apple Intelligence do the language work on this Mac.</p>
 <div class="grid">
-<article><h3>Every app</h3><p>Works on selected text across your Mac, with per-app rules and a key-held mode.</p></article>
-<article><h3>Cards</h3><p>Translate, Calculate, Count and Apple Intelligence results open a card with Copy and Replace.</p></article>
+<article><h3>Answers at once</h3><p>Select a sum, 5 miles or 3pm PST, and the answer stands beside the bar. Cards add Copy and Replace, and Return presses the main button.</p></article>
+<article><h3>Both ways</h3><p>Translate goes into your language, and text already in it goes into your second one.</p></article>
 <article><h3>Read ahead</h3><p>A meeting gets Add to Calendar, someone&#x27;s details get Add Contact, an error shows the likely fix.</p></article>
 <article><h3>Cleaning</h3><p>Copy a link without its tracking parameters, and paste text without its odd spaces.</p></article>
-<article><h3>Your bar</h3><p>Drag actions to reorder them, switch each one on or off, use number keys.</p></article>
-<article><h3>Private by default</h3><p>Password fields and secure input are always skipped.</p></article>
+<article><h3>Your bar</h3><p>Drag actions into order and switch each one on or off, with the bar drawn as you set it. Add a rule per app, a key to hold, or a shortcut.</p></article>
+<article><h3>Private by default</h3><p>Password fields and secure input are always skipped, and your clipboard stays as it was.</p></article>
 </div>
 </section>
 <section>
 <h2>Install</h2>
 <p class="lead">Free and open source, for macOS 26 or later on Apple silicon.</p>
 <pre><code>curl -fsSL https://raw.githubusercontent.com/gabrimatic/inkbar/main/install.sh | bash</code></pre>
-<p class="note">It checks the download's SHA-256 before it installs anything. Or <a href="https://github.com/gabrimatic/inkbar/releases/latest">download the disk image</a> and see <a href="https://github.com/gabrimatic/inkbar#first-open">First Open</a>: release builds are signed ad hoc, not notarized.</p>
+<p class="note">It checks the download's SHA-256 before it installs anything. Or <a href="https://github.com/gabrimatic/inkbar/releases/latest">download the disk image</a> and see <a href="https://github.com/gabrimatic/inkbar#first-open">First Open</a>: releases carry the project's own signature, not Apple's, so macOS asks you to confirm the first open. Updates keep their permission.</p>
 </section>
 <section>
 <h2>Privacy</h2>
-<p class="lead">Inkbar makes no network requests and never logs or stores what you select. Translation and Apple Intelligence run on this Mac. It needs Accessibility, and Reminders only when you add a task.</p>
+<p class="lead">Inkbar makes no network requests and never logs or stores what you select. Translation and Apple Intelligence run on this Mac. It needs full Accessibility access, which macOS 27.3 calls System &amp; App Protection Override, and its welcome window shows how to allow it. Reminders is asked for only when you add a task.</p>
 </section>
 </main>
 <footer>
