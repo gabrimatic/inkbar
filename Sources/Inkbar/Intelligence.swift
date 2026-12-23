@@ -112,9 +112,9 @@ enum ProofDiff {
         for (index, word) in new.enumerated() {
             var piece = AttributedString(String(word))
             if changed.contains(index) {
-                piece.backgroundColor = Theme.fill
+                piece.backgroundColor = Look.fill
                 piece.underlineStyle = .single
-                piece.foregroundColor = Theme.text
+                piece.foregroundColor = Look.text
             }
             result += piece
             if index < new.count - 1 { result += AttributedString(" ") }
@@ -263,7 +263,7 @@ enum Intelligence {
     static var statusMessage: String {
         switch status {
         case .ready: return "Ready on this Mac."
-        case .notEnabled: return "Turn on Apple Intelligence in System Settings to use writing actions."
+        case .notEnabled: return "Turn on Apple Intelligence in System Settings to use this."
         case .notReady: return "The Apple Intelligence model is still downloading."
         case .unsupportedDevice: return "This Mac does not support Apple Intelligence."
         }

@@ -1,97 +1,68 @@
-import Darwin
 import AppKit
-import os
+import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
-    private let log = Logger(subsystem: "info.gabrimatic.inkbar", category: "app")
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let log = AppFacts.log("app")
+    private let settings = AppSettings.shared
     private var statusItem: NSStatusItem?
-    private var settings: AppSettings?
-    private var monitor: SelectionMonitor?
-    private var bar: BarController?
+    private lazy var bar = BarController(settings: settings)
+    private lazy var monitor = SelectionMonitor(settings: settings)
+    /// The bar was asked for and is on its way.
+    private var isAsking = false
     /// The running app, for App Intents that act on it.
     static weak var shared: AppDelegate?
 
-    private var terminationSignal: DispatchSourceSignal?
-
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // A plain `kill` (SIGTERM) skips `applicationWillTerminate`; this turns it into a normal quit.
-        signal(SIGTERM, SIG_IGN)
-        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        term.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
-        term.resume()
-        terminationSignal = term
-
-        // Launch leaves freed heap behind; hand it back once everything has settled.
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(6))
-            malloc_zone_pressure_relief(nil, 0)
-        }
+        if Relocate.offerIfNeeded() { return }
         Self.shared = self
-        Typeface.register()
-        MainMenu.install(target: self)
-        let settings = AppSettings.shared
-        self.settings = settings
-        if !settings.loginConfigured {
-            if let error = LoginItem.set(true) {
-                log.error("login item registration failed: \(error, privacy: .public)")
-            }
-            settings.loginConfigured = true
+        Shell.start(self, access: [
+            .accessibility("To see what you select and where it is, and to type a replacement when you ask for one."),
+        ])
+        bar.planActions = { [settings] context, topic, reading in
+            Self.plan(context, topic, reading, settings)
         }
-
-        let bar = BarController(settings: settings)
-        let monitor = SelectionMonitor(settings: settings)
-        monitor.isShowing = { [weak bar] in bar?.isVisible ?? false }
-        monitor.onDismiss = { [weak bar] in bar?.hide() }
-        bar.planActions = { [weak settings] context, topic, reading in
-            guard let settings else { return [] }
-            // The clipboard is read only when Paste Clean could show: an editable field and the action on.
-            let canPaste = context.editable && settings.enabledActions.contains(.pasteClean)
-            return ActionPlanner.actions(order: settings.order, enabled: settings.enabledActions,
-                                         analysis: context.analysis, editable: context.editable,
-                                         clipboardHasText: canPaste && Clipboard.hasPlainText(),
-                                         targetLanguage: settings.effectiveTarget,
-                                         intelligence: Intelligence.isAvailable
-                                             && Intelligence.supports(language: context.analysis.language),
-                                         topic: topic, reading: reading)
-        }
-        monitor.onSelection = { [weak bar] context in
-            guard let bar else { return }
+        monitor.shownFor = { [weak self] in self?.bar.shownFor }
+        monitor.onDismiss = { [weak self] in self?.bar.hide() }
+        monitor.onSelection = { [weak self] context in
+            guard let bar = self?.bar else { return }
             bar.show(context, actions: bar.planActions(context, TopicReader.known(context.analysis), nil))
         }
-        self.bar = bar
-        self.monitor = monitor
-
         settings.onPausedChange = { [weak self] in self?.applyState() }
         settings.onMenuBarIconChange = { [weak self] in self?.applyStatusItem() }
-        let permissions = Permissions.shared
-        permissions.onChange = { [weak self] trusted in
-            self?.log.info("accessibility trusted: \(trusted, privacy: .public)")
-            self?.applyState()
-        }
+        settings.onShortcutChange = { [settings] in HotKey.shared.set(settings.shortcut) }
+        HotKey.shared.onPress = { [weak self] in self?.toggleBar() }
+        HotKey.shared.set(settings.shortcut)
+        AccessCenter.shared.onChange = { [weak self] in self?.applyState() }
         applyStatusItem()
         applyState()
+        Shell.showAtLaunch()
+        log.info("launched, ready: \(AccessCenter.shared.ready, privacy: .public), menu bar icon: \(self.settings.showMenuBarIcon, privacy: .public)")
+    }
 
-        if !settings.onboardingDone {
-            WelcomeWindowController.shared.show()
-        } else if !permissions.trusted {
-            // Welcome was finished but the grant is gone (removed in System Settings): say so with one button.
-            SettingsWindowController.shared.show(pane: .permissions)
-        }
-        log.info("launched, trusted: \(permissions.trusted, privacy: .public), login item: \(LoginItem.statusDescription, privacy: .public), menu bar icon: \(settings.showMenuBarIcon, privacy: .public)")
+    private var trusted: Bool { AccessCenter.shared["accessibility"]?.isAllowed ?? false }
+
+    private static func plan(_ context: SelectionContext, _ topic: SelectionTopic?, _ reading: SelectionReading?, _ settings: AppSettings) -> [ActionKind] {
+        let a = context.analysis, enabled = settings.enabledActions
+        return ActionPlanner.actions(
+            order: settings.order, enabled: enabled, analysis: a, editable: context.editable,
+            // The clipboard is looked at only when Paste Clean could show.
+            clipboardHasText: context.editable && enabled.contains(.pasteClean) && Clipboard.hasPlainText(),
+            translates: a.language.map { Translator.knows($0) && settings.target(for: $0) != nil } ?? false,
+            intelligence: Intelligence.isAvailable && Intelligence.supports(language: a.language),
+            topic: topic, reading: reading)
     }
 
     /// Shows the menu bar icon only when the setting is on. Everything it offers is also in Settings.
     private func applyStatusItem() {
-        guard let settings else { return }
         if settings.showMenuBarIcon {
-            if statusItem == nil {
-                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-                let menu = NSMenu()
-                menu.delegate = self
-                item.menu = menu
-                statusItem = item
-            }
+            guard statusItem == nil else { return updateIcon() }
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            item.autosaveName = "Inkbar"
+            let menu = NSMenu()
+            menu.delegate = self
+            item.menu = menu
+            statusItem = item
             updateIcon()
         } else if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
@@ -101,134 +72,145 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     /// Runs the monitor only when it can work and is wanted.
     private func applyState() {
-        guard let settings, let monitor else { return }
-        if Permissions.shared.trusted && !settings.isPaused {
+        if trusted, !settings.isPaused {
             monitor.start()
+            Task { _ = await Translator.supportedTargets() }
         } else {
             monitor.stop()
-            bar?.hide(animated: false)
+            bar.hide()
         }
         updateIcon()
     }
 
+    private var stateLine: String {
+        if !trusted { return "Needs your permission" }
+        if settings.paused { return "Paused" }
+        if settings.focusPaused { return "Paused by Focus" }
+        return "On"
+    }
+
     private func updateIcon() {
-        guard let button = statusItem?.button, let settings else { return }
+        guard let button = statusItem?.button else { return }
         button.image = BrandMark.menuBarImage(description: "Inkbar")
-        let inactive = settings.isPaused || !Permissions.shared.trusted
-        button.appearsDisabled = inactive
-        if settings.focusPaused && !settings.paused {
-            button.toolTip = "Inkbar (paused by Focus)"
-        } else {
-            button.toolTip = settings.paused ? "Inkbar (paused)" : (Permissions.shared.trusted ? "Inkbar" : "Inkbar needs Accessibility access")
+        let off = settings.isPaused || !trusted
+        button.appearsDisabled = off
+        button.toolTip = off ? "Inkbar: \(stateLine)" : "Inkbar"
+    }
+
+    // MARK: The bar on demand
+
+    /// The shortcut brings the bar up, and takes it down again.
+    private func toggleBar() {
+        if bar.isVisible { bar.hide() } else { showBar() }
+    }
+
+    /// From the shortcut or the menu. What stands in the way is said where the user is looking.
+    private func showBar() {
+        guard !isAsking else { return }
+        isAsking = true
+        Task {
+            defer { isAsking = false }
+            let outcome = await monitor.presentCurrentSelection()
+            if outcome == .needsAccess {
+                SettingsWindow.shared.show(page: SettingsPage.permissionsID)
+            } else if let problem = Self.problem(outcome) {
+                bar.say(problem, error: true)
+            }
         }
     }
 
-    /// For the Show Inkbar intent. False when nothing readable is selected.
-    func showForCurrentSelection() -> Bool {
-        // The first need for Accessibility: ask with the system prompt instead of failing silently.
-        if !Permissions.shared.trusted {
-            Permissions.shared.requestAccessibility()
-            return false
+    private static func problem(_ outcome: SelectionMonitor.Outcome) -> String? {
+        switch outcome {
+        case .shown: nil
+        case .needsAccess: "Inkbar needs your permission first"
+        case .paused: "Inkbar is paused"
+        case .offInThisApp: "Inkbar is off in this app"
+        case .secure: "Inkbar stays out of password fields"
+        case .nothingSelected: "No text is selected"
         }
-        return monitor?.presentCurrentSelection() ?? false
+    }
+
+    /// For the Show Inkbar intent. Nil when the bar came up, else why it did not.
+    func showForCurrentSelection() async -> String? {
+        let outcome = await monitor.presentCurrentSelection()
+        if outcome == .needsAccess { SettingsWindow.shared.show(page: SettingsPage.permissionsID) }
+        return Self.problem(outcome).map { "\($0)." }
     }
 
     // MARK: Reopen, quit
 
-    /// Opening Inkbar again from Finder, Spotlight or Launchpad while it runs brings up its window,
-    /// so everything stays reachable with the menu bar icon switched off.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showMainWindow()
+        Shell.reopen()
         return false
     }
 
-    /// The welcome window until it is finished, Settings after that.
-    func showMainWindow() {
-        if AppSettings.shared.onboardingDone {
-            SettingsWindowController.shared.show()
-        } else {
-            WelcomeWindowController.shared.show()
-        }
-    }
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Inkbar changes nothing outside itself; this only takes the bar and the watchers down cleanly.
+        // Inkbar changes nothing outside itself. What it borrowed or handed over goes back or away.
+        ClipboardLoan.settle()
         Handoff.clear()
-        bar?.hide(animated: false)
-        monitor?.stop()
-    }
-
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(togglePause) { menuItem.state = settings?.paused == true ? .on : .off }
-        return true
+        guard Self.shared != nil else { return }
+        monitor.stop()
+        bar.close()
     }
 
     // MARK: Menu
 
+    private func pauseItem(symbol: String? = nil) -> NSMenuItem {
+        ActionItem("Pause Inkbar", symbol: symbol, on: settings.paused) { [settings] in settings.paused.toggle() }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
-        guard let settings else { return }
-        Permissions.shared.refresh()
+        AccessCenter.shared.refresh()
         menu.removeAllItems()
-        let trusted = Permissions.shared.trusted
-        let status: String
-        if !trusted {
-            status = "Needs Accessibility"
-        } else if settings.paused {
-            status = "Paused"
-        } else if settings.focusPaused {
-            status = "Paused by Focus"
-        } else {
-            status = "On"
-        }
-        menu.addItem(.appName("Inkbar", state: status))
-        if !trusted {
-            let grant = NSMenuItem(title: "Allow Accessibility…", action: #selector(openAccessibility), keyEquivalent: "")
-            grant.target = self
-            grant.show(symbol: "exclamationmark.triangle")
-            menu.addItem(grant)
-        }
+        menu.addItem(.header(state: stateLine))
+        if let needed = NSMenuItem.accessNeeded() { menu.addItem(needed) }
         menu.addItem(.separator())
-
-        let pause = NSMenuItem(title: "Pause Inkbar", action: #selector(togglePause), keyEquivalent: "")
-        pause.target = self
-        pause.state = settings.paused ? .on : .off
-        pause.show(symbol: "pause.circle")
-        menu.addItem(pause)
-
-        let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
-        prefs.target = self
-        prefs.show(symbol: "gearshape")
-        menu.addItem(prefs)
-
-        let about = NSMenuItem(title: "About Inkbar", action: #selector(showAbout), keyEquivalent: "")
-        about.target = self
-        about.show(symbol: "info.circle")
-        menu.addItem(about)
-
-        menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Quit Inkbar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        quit.show(symbol: "power")
-        menu.addItem(quit)
+        if trusted, !settings.isPaused {
+            // Once the menu has closed, so the app with the selection has the front to itself again.
+            menu.addItem(ActionItem("Show Bar for Selection", symbol: "text.cursor") { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self?.showBar() }
+            })
+        }
+        menu.addItem(pauseItem(symbol: "pause.circle"))
+        NSMenuItem.standardEnd().forEach(menu.addItem)
     }
 
-    @objc func togglePause() {
-        settings?.paused.toggle()
+    /// The Dock icon shows while a window is open, and offers the same switch.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(pauseItem())
+        return menu
+    }
+}
+
+extension AppDelegate: ShellHost {
+    var tagline: String { "Actions for any text you select, on this Mac." }
+    var welcomeLine: String { "Select text in any app and get a bar of actions for it." }
+    var welcomeScene: AnyView { AnyView(BarScene()) }
+    var onboardingDone: Bool {
+        get { settings.onboardingDone }
+        set { settings.onboardingDone = newValue }
+    }
+    var pause: PauseSwitch? { PauseSwitch(isOn: { [settings] in settings.paused }, toggle: { [settings] in settings.paused.toggle() }) }
+
+    var tips: [Tip] {
+        [Tip(what: "Show the bar", how: "Drag, double-click, or Shift and the arrow keys"),
+         Tip(what: "Run an action", how: "Click it, or press 1 to 9"),
+         Tip(what: "Use a card’s answer", how: "Return presses its main button, Command-C copies"),
+         Tip(what: "Pick from a list", how: "1 to 9, or the arrow keys and Return"),
+         Tip(what: "Go back", how: "The left arrow"),
+         Tip(what: "Close it", how: "Esc, or type, scroll or click elsewhere")]
     }
 
-    @objc func openSettings() {
-        SettingsWindowController.shared.show()
-    }
-
-    @objc func showAbout() {
-        AboutWindowController.shared.show()
-    }
-
-    /// Help is the About pane: what the bar does and which keys it answers to.
-    @objc func showHelp() {
-        SettingsWindowController.shared.show(pane: .about)
-    }
-
-    @objc private func openAccessibility() {
-        Permissions.shared.openAccessibilitySettings()
+    var pages: [SettingsPage] {
+        [SettingsPage("bar", "Bar", symbol: "ellipsis.rectangle") { BarPane() },
+         SettingsPage("actions", "Actions", symbol: "square.grid.2x2") { ActionsPane() },
+         SettingsPage("language", "Language & Search", symbol: "character.bubble") { LanguagePane() },
+         SettingsPage("apps", "Apps", symbol: "macwindow") { AppsPane() },
+         SettingsPage("general", "General", symbol: "gearshape", section: "") { GeneralPane() },
+         .permissions(note: "Inkbar makes no network requests and never logs or stores what you select. The first time you add tasks to Reminders, macOS asks for that too."),
+         .about]
     }
 }

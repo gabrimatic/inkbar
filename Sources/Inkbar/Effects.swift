@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// How much motion and feedback the bar uses right now: less under Reduce Motion, Low
 /// Power Mode, or when the Mac is running hot.
@@ -9,13 +10,22 @@ enum Effects {
         var lowPower = false
         var hot = false
 
-        /// The spring entrance runs only when nothing asks for less.
+        /// Springs run only when nothing asks for less.
         var full: Bool { !reduceMotion && !lowPower && !hot }
+
+        /// The bar comes up.
+        var entrance: Animation { full ? .spring(duration: 0.3, bounce: 0.22) : .easeOut(duration: 0.12) }
+        /// The bar changes: into a card, into a word of feedback, or with one more button.
+        var change: Animation { full ? .spring(duration: 0.3, bounce: 0.1) : .easeOut(duration: 0.12) }
     }
+
+    /// The bar goes: always a short fade, never a cut.
+    static let exit = Animation.easeIn(duration: 0.12)
+    static let exitTime: Duration = .milliseconds(140)
 
     static func current() -> State {
         let info = ProcessInfo.processInfo
-        return State(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+        return State(reduceMotion: Look.reduceMotion,
                      lowPower: info.isLowPowerModeEnabled,
                      hot: info.thermalState == .serious || info.thermalState == .critical)
     }
@@ -36,9 +46,10 @@ enum Effects {
         ])
     }
 
-    /// Scroll events left over from a fling that began before the bar appeared carry only a
-    /// momentum phase. They must not dismiss it; a new scroll or a plain mouse wheel does.
-    static func scrollDismisses(phase: NSEvent.Phase, momentumPhase: NSEvent.Phase) -> Bool {
-        !(phase.isEmpty && !momentumPhase.isEmpty)
+    /// Whether a scroll event moves the page under the bar. Events left over from a fling that began
+    /// before the bar appeared carry only a momentum phase, and two fingers resting on the trackpad
+    /// send events that move nothing. Neither may close the bar.
+    static func scrolls(phase: NSEvent.Phase, momentumPhase: NSEvent.Phase, delta: CGFloat) -> Bool {
+        delta != 0 && !(phase.isEmpty && !momentumPhase.isEmpty)
     }
 }

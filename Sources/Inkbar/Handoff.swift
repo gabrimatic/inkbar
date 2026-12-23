@@ -10,19 +10,21 @@ enum Handoff {
     /// What is still waiting for its minute goes when Inkbar quits.
     static func clear() { try? FileManager.default.removeItem(at: folder) }
 
-    private static func open(_ content: String, named name: String, in bundleID: String) -> Bool {
+    /// Opens the draft in its app. False when it could not be written or the app did not take it.
+    private static func open(_ content: String, as type: String, in bundleID: String) async -> Bool {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return false }
+        let file = folder.appendingPathComponent("\(UUID().uuidString.prefix(8)).\(type)")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let file = folder.appendingPathComponent(name)
             try content.write(to: file, atomically: true, encoding: .utf8)
-            guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return false }
-            NSWorkspace.shared.open([file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-            // The app has read it by then, and selected text does not stay on disk.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { try? FileManager.default.removeItem(at: file) }
-            return true
+            _ = try await NSWorkspace.shared.open([file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
         } catch {
+            try? FileManager.default.removeItem(at: file)
             return false
         }
+        // The app has read it by then, and selected text does not stay on disk.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { try? FileManager.default.removeItem(at: file) }
+        return true
     }
 
     /// RFC 5545 and vCard share these escapes, so a selection can never add a line of its own.
@@ -76,13 +78,17 @@ enum Handoff {
         return lines.joined(separator: "\r\n") + "\r\n"
     }
 
-    static func addEvent(_ event: EventDraft) -> Bool {
-        open(calendarText(event), named: "Event.ics", in: "com.apple.iCal")
+    static func addEvent(_ event: EventDraft) async -> Bool {
+        await open(calendarText(event), as: "ics", in: "com.apple.iCal")
     }
 
-    static func addContact(_ contact: ContactDraft) -> Bool {
-        open(contactText(contact), named: "\(UUID().uuidString.prefix(8)).vcf", in: "com.apple.AddressBook")
+    static func addContact(_ contact: ContactDraft) async -> Bool {
+        await open(contactText(contact), as: "vcf", in: "com.apple.AddressBook")
     }
+
+    // MARK: Reminders
+
+    enum Added { case added, refused, failed }
 
     /// True unless macOS holds a no: before the first ask, adding still works and macOS asks then.
     static var remindersAllowed: Bool {
@@ -91,14 +97,14 @@ enum Handoff {
     }
 
     static func openRemindersSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders") { NSWorkspace.shared.open(url) }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Reminders") { NSWorkspace.shared.open(url) }
     }
 
-    /// Adds to the default Reminders list. A deadline in a task becomes its due date.
-    static func addReminders(_ tasks: [String]) async -> Bool {
+    /// Adds to the default Reminders list, all of them or none. A deadline in a task becomes its due date.
+    static func addReminders(_ tasks: [String]) async -> Added {
         let store = EKEventStore()
-        guard (try? await store.requestFullAccessToReminders()) == true,
-              let list = store.defaultCalendarForNewReminders() else { return false }
+        guard (try? await store.requestFullAccessToReminders()) == true else { return .refused }
+        guard let list = store.defaultCalendarForNewReminders() else { return .failed }
         for task in tasks {
             let reminder = EKReminder(eventStore: store)
             reminder.title = task
@@ -107,8 +113,8 @@ enum Handoff {
                 let units: Set<Calendar.Component> = when.hasTime ? [.year, .month, .day, .hour, .minute] : [.year, .month, .day]
                 reminder.dueDateComponents = Calendar.current.dateComponents(units, from: when.date)
             }
-            guard (try? store.save(reminder, commit: false)) != nil else { return false }
+            guard (try? store.save(reminder, commit: false)) != nil else { return .failed }
         }
-        return (try? store.commit()) != nil
+        return (try? store.commit()) != nil ? .added : .failed
     }
 }

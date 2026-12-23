@@ -19,6 +19,8 @@ struct TextAnalysis: Sendable {
     let phone: String?
     let address: String?
     let mathResult: Double?
+    /// The amount or time in the other units, when the selection is one.
+    let conversion: Conversion?
     /// A title with its year, like `Heat (1995)`: a film even without Apple Intelligence.
     let isDatedTitle: Bool
     let isDefinable: Bool
@@ -49,6 +51,11 @@ struct TextAnalysis: Sendable {
         address = small && url == nil && email == nil && phone == nil ? Self.address(from: trimmed) : nil
         let isPlainData = url != nil || email != nil || phone != nil || Self.isDate(trimmed, match: whole)
         mathResult = single && !isPlainData ? MathEvaluator.evaluate(trimmed) : nil
+        if single, let whole, whole.resultType == .date, let date = whole.date, let zone = whole.timeZone {
+            conversion = Converter.convert(time: date, zone: zone, source: trimmed)
+        } else {
+            conversion = single && !isPlainData && mathResult == nil ? Converter.convert(trimmed) : nil
+        }
         isDatedTitle = single && !isPlainData && mathResult == nil && Self.datedTitle(trimmed)
         isDefinable = single && !isPlainData && mathResult == nil && Self.definable(trimmed)
         language = hasLetters && trimmed.utf16.count <= Self.translateLimit ? Self.dominantLanguage(trimmed) : nil
@@ -177,6 +184,17 @@ struct TextAnalysis: Sendable {
         if urduOnly { return "ur" }
         if persianOrUrdu && !arabicOnly { return "fa" }
         return code == "fa" ? "fa" : (arabicOnly || !persianOrUrdu ? "ar" : code)
+    }
+
+    /// The direction of the first letter that has one: Hebrew, Arabic and their relatives read from the right.
+    static func isRightToLeft(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars.prefix(400) {
+            switch scalar.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFC, 0x10800...0x10FFF, 0x1E800...0x1EFFF: return true
+            default: if scalar.properties.isAlphabetic { return false }
+            }
+        }
+        return false
     }
 
     // MARK: Transforms

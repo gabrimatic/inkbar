@@ -79,16 +79,30 @@ enum Translator {
         Locale.Language(identifier: code).characterDirection == .rightToLeft
     }
 
-    /// Languages offered as targets in Settings, sorted by name.
-    nonisolated static func supportedTargets() async -> [(code: String, name: String)] {
-        let languages = await LanguageAvailability().supportedLanguages
-        var seen = Set<String>()
-        var result: [(code: String, name: String)] = []
-        for language in languages {
-            let short = language.minimalIdentifier
-            guard seen.insert(short).inserted else { continue }
-            result.append((short, name(short)))
+    /// The languages Apple Translation has, by name: one for each language, and both written forms of
+    /// Chinese. Asked for once; without an answer the list stays empty and is asked for again.
+    static func supportedTargets() async -> [(code: String, name: String)] {
+        if !known.isEmpty { return known }
+        var best: [String: String] = [:]
+        for code in await supportedCodes().sorted(by: >) {
+            let key = ActionKind.languageKey(code)
+            // The plain language stands for its regions.
+            if let other = best[key], other.count <= code.count { continue }
+            best[key] = code
         }
-        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        known = best.map { key, code in (code, key.hasPrefix("zh") ? name(key == "zh-hant" ? "zh-Hant" : "zh-Hans") : languageName(code)) }
+            .sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+        return known
+    }
+
+    private nonisolated static func supportedCodes() async -> [String] {
+        await LanguageAvailability().supportedLanguages.map(\.minimalIdentifier)
+    }
+
+    private static var known: [(code: String, name: String)] = []
+
+    /// Whether Apple Translation has this language at all. True until its list is there.
+    static func knows(_ code: String) -> Bool {
+        known.isEmpty || known.contains { ActionKind.sameLanguage($0.code, code) }
     }
 }

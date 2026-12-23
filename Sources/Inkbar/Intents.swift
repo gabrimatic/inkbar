@@ -6,7 +6,7 @@ import Foundation
 
 enum InkbarIntentError: Error, CustomLocalizedStringResourceConvertible {
     case notRunning
-    case noSelection
+    case notShown(String)
     case notMath
     case translation(String)
     case intelligence(String)
@@ -15,7 +15,7 @@ enum InkbarIntentError: Error, CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .notRunning: return "Inkbar is not running."
-        case .noSelection: return "There is no readable selection in the frontmost app, or Inkbar lacks Accessibility access."
+        case .notShown(let reason): return "\(reason)"
         case .notMath: return "That is not a calculation Inkbar understands."
         case .translation(let reason): return "\(reason)"
         case .intelligence(let reason): return "\(reason)"
@@ -31,7 +31,7 @@ struct ShowInkbarIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         guard let app = AppDelegate.shared else { throw InkbarIntentError.notRunning }
-        guard app.showForCurrentSelection() else { throw InkbarIntentError.noSelection }
+        if let problem = await app.showForCurrentSelection() { throw InkbarIntentError.notShown(problem) }
         return .result()
     }
 }

@@ -39,7 +39,7 @@ enum TopicReader {
     /// Short text that can name one thing. A sentence, a link or a sum never does.
     static func canRead(_ a: TextAnalysis) -> Bool {
         a.hasLetters && a.wordCount <= 6 && a.trimmed.count <= 60 && a.lineCount == 1
-            && a.url == nil && a.email == nil && a.phone == nil && a.mathResult == nil
+            && a.url == nil && a.email == nil && a.phone == nil && a.mathResult == nil && a.conversion == nil
             && !a.trimmed.hasSuffix(".") && !a.trimmed.hasSuffix("?") && !a.trimmed.hasSuffix("!")
     }
 

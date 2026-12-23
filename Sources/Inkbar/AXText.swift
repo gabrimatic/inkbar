@@ -5,9 +5,18 @@ import ApplicationServices
 struct AXSelection {
     let element: AXUIElement
     let text: String
-    /// Selection bounds in Accessibility coordinates (top-left origin), when the app reports them.
-    let bounds: CGRect?
+    /// Where the selection is in the text, to tell later whether it is still the same one.
+    let range: CFRange?
+    let bounds: AXBounds?
     let editable: Bool
+}
+
+/// Where a selection is on screen, in Accessibility coordinates (top-left origin).
+enum AXBounds {
+    /// The whole selection.
+    case whole(CGRect)
+    /// A selection too tall to point at as a whole: its first and last characters.
+    case ends(first: CGRect?, last: CGRect?)
 }
 
 /// Thin, timeout-guarded wrappers over the Accessibility C API. Every call that reaches
@@ -142,17 +151,15 @@ enum AXText {
     static func selection(of focused: AXUIElement) -> AXSelection? {
         guard !isSecure(focused) else { return nil }
         if let text = string(focused, kAXSelectedTextAttribute), !text.isEmpty {
-            var bounds: CGRect?
-            if let range = range(attribute(focused, kAXSelectedTextRangeAttribute)) {
-                bounds = selectionBounds(focused, range: trimmedRange(range, in: text))
-            }
-            return AXSelection(element: focused, text: text, bounds: bounds, editable: isEditable(focused))
+            let range = range(attribute(focused, kAXSelectedTextRangeAttribute))
+            let bounds = range.flatMap { selectionBounds(focused, range: trimmedRange($0, in: text)) }
+            return AXSelection(element: focused, text: text, range: range, bounds: bounds, editable: isEditable(focused))
         }
         // WebKit and Chromium describe page selections with text markers.
         if let marker = attribute(focused, "AXSelectedTextMarkerRange"),
            let text = parameterized(focused, "AXStringForTextMarkerRange", marker) as? String, !text.isEmpty {
             let bounds = rect(parameterized(focused, "AXBoundsForTextMarkerRange", marker))
-            return AXSelection(element: focused, text: text, bounds: bounds, editable: isEditable(focused))
+            return AXSelection(element: focused, text: text, range: nil, bounds: bounds.map(measured), editable: isEditable(focused))
         }
         return nil
     }
@@ -177,12 +184,6 @@ enum AXText {
         return roles
     }
 
-    /// Fails closed: true when the focused element is a password field or cannot be read at all.
-    static func focusIsSecure(pid: pid_t) -> Bool {
-        guard let focused = focusedElement(pid: pid), roles(focused) != nil else { return true }
-        return isSecure(focused)
-    }
-
     /// The range without the whitespace and line breaks at its ends. A triple-click selects the
     /// line break too, and an app reports the highlight of that break as running to the edge of
     /// the page, which would drag the bar away from the text. Returned unchanged when the range
@@ -201,18 +202,40 @@ enum AXText {
         return CFRange(location: range.location + start, length: end - start)
     }
 
-    /// Bounds of a selection. A very long selection uses its first character, so the
-    /// bar lands near where the selection starts instead of the middle of nowhere.
-    static func selectionBounds(_ element: AXUIElement, range: CFRange) -> CGRect? {
-        guard range.length > 0 else { return nil }
+    /// Above this height the middle of a selection is nowhere near what the user is looking at.
+    static let tallest: CGFloat = 240
+
+    private static func measured(_ rect: CGRect) -> AXBounds {
+        rect.height <= tallest ? .whole(rect) : .ends(first: nil, last: nil)
+    }
+
+    private static func bounds(_ element: AXUIElement, _ range: CFRange) -> CGRect? {
         var r = range
-        if let value = AXValueCreate(.cfRange, &r), let full = rect(parameterized(element, kAXBoundsForRangeParameterizedAttribute, value)),
-           full.height <= 240 {
-            return full
-        }
-        var first = CFRange(location: range.location, length: 1)
-        guard let value = AXValueCreate(.cfRange, &first) else { return nil }
+        guard let value = AXValueCreate(.cfRange, &r) else { return nil }
         return rect(parameterized(element, kAXBoundsForRangeParameterizedAttribute, value))
+    }
+
+    static func selectionBounds(_ element: AXUIElement, range: CFRange) -> AXBounds? {
+        guard range.length > 0 else { return nil }
+        let full = bounds(element, range)
+        if let full, full.height <= tallest { return .whole(full) }
+        let first = bounds(element, CFRange(location: range.location, length: 1))
+        let last = bounds(element, CFRange(location: range.location + range.length - 1, length: 1))
+        return full == nil && first == nil && last == nil ? nil : .ends(first: first, last: last)
+    }
+
+    /// Whether the element still has this selection. An app can move the selection while a card is
+    /// open, and a replacement must never land anywhere else. Nil when the element does not say.
+    static func stillSelects(_ element: AXUIElement, _ text: String) -> Bool? {
+        guard let now = attribute(element, kAXSelectedTextAttribute) as? String else { return nil }
+        return now == text
+    }
+
+    /// Selects a range again. Returns false when the app refuses.
+    static func select(_ element: AXUIElement, _ range: CFRange) -> Bool {
+        var r = range
+        guard isSettable(element, kAXSelectedTextRangeAttribute), let value = AXValueCreate(.cfRange, &r) else { return false }
+        return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
     }
 
     /// Replaces the selection through Accessibility. Returns false when the app refuses.
@@ -226,5 +249,22 @@ enum AXText {
     static func enableManualAccessibility(pid: pid_t) {
         let app = application(pid)
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
+    /// Brings an app to the front. macOS does not let a background app do this through `activate`.
+    static func bringForward(pid: pid_t) {
+        AXUIElementSetAttributeValue(application(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
+
+    /// The element under a Cocoa point, or nil when Accessibility reports nothing.
+    static func element(at cocoaPoint: CGPoint) -> AXUIElement? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, timeout)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(cocoaPoint.x), Float(primary.frame.height - cocoaPoint.y), &hit) == .success, let hit else { return nil }
+        // A time limit is never inherited from the element another one came from.
+        AXUIElementSetMessagingTimeout(hit, timeout)
+        return hit
     }
 }

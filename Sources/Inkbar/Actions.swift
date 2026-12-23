@@ -10,11 +10,12 @@ enum ActionKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case intelligence
     case shop, amazon, wikipedia, goodreads, appleMusic
     case addEvent, addContact, addTasks, replies
+    case convert
 
     var id: String { rawValue }
 
     static let defaultOrder: [ActionKind] = [
-        .openURL, .email, .call, .maps, .calculate,
+        .openURL, .email, .call, .maps, .calculate, .convert,
         .copy, .search, .translate, .intelligence, .define,
         .pasteClean, .cleanCopy, .changeCase, .count,
         // Last, so the ones Apple Intelligence adds a moment later never move a button under the pointer.
@@ -32,6 +33,7 @@ enum ActionKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .call: return "Call"
         case .maps: return "Show in Maps"
         case .calculate: return "Calculate"
+        case .convert: return "Convert"
         case .copy: return "Copy"
         case .search: return "Search"
         case .translate: return "Translate"
@@ -62,6 +64,7 @@ enum ActionKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .call: return "phone"
         case .maps: return "map"
         case .calculate: return "equal.circle"
+        case .convert: return "arrow.left.arrow.right"
         case .copy: return "doc.on.doc"
         case .search: return "magnifyingglass"
         case .translate: return "character.bubble"
@@ -91,38 +94,40 @@ enum ActionKind: String, CaseIterable, Identifiable, Codable, Sendable {
     /// One line for Settings and VoiceOver.
     var detail: String {
         switch self {
-        case .openURL: return "Opens a selected web link, without tracking parameters."
-        case .email: return "Starts a new email to a selected address. Nothing is sent."
-        case .call: return "Calls a selected phone number with FaceTime or iPhone."
-        case .maps: return "Shows a selected address in Apple Maps."
-        case .calculate: return "Works out a selected sum, like 12 * (3 + 4)."
+        case .openURL: return "Opens a web link without its tracking parameters."
+        case .email: return "Starts an email to an address. Nothing is sent."
+        case .call: return "Calls with FaceTime or your iPhone."
+        case .maps: return "Shows an address or a place in Apple Maps."
+        case .calculate: return "Works out a sum, like 12 * (3 + 4)."
+        case .convert: return "Turns 5 miles, 72 °F or 3pm PST into yours."
         case .copy: return "Copies the selection."
-        case .search: return "Searches the web with your chosen engine."
-        case .translate: return "Translates on this Mac with Apple Translation."
-        case .define: return "Looks up a word in Dictionary."
-        case .pasteClean: return "Pastes the clipboard as plain, tidy text with clean links."
-        case .cleanCopy: return "Copies the selection as plain, tidy text with clean links."
-        case .letterboxd: return "Searches Letterboxd when the selection names a film."
-        case .imdb: return "Searches IMDb when the selection names a film or series."
-        case .changeCase: return "Changes the selection to UPPERCASE, lowercase or Title Case."
-        case .intelligence: return "Summarize, explain, three rewrites, proofread or reply, on this Mac."
-        case .count: return "Counts words, characters and lines."
-        case .shop: return "Compares prices when the selection names a product."
-        case .amazon: return "Searches Amazon when the selection names a product."
-        case .wikipedia: return "Opens Wikipedia when the selection names a person or company."
-        case .goodreads: return "Searches Goodreads when the selection names a book."
-        case .appleMusic: return "Searches Apple Music when the selection names a band, album or song."
-        case .addEvent: return "Turns a meeting in the selection into a calendar entry."
-        case .addContact: return "Turns someone's details in the selection into a contact."
-        case .addTasks: return "Turns the work in the selection into reminders."
-        case .replies: return "Writes three replies to a selected message, ready to copy."
+        case .search: return "Searches the web with your search engine."
+        case .translate: return "Translates on this Mac, both ways."
+        case .define: return "Looks up one to three words in Dictionary."
+        case .pasteClean: return "Pastes what you copied as plain, tidy text."
+        case .cleanCopy: return "Copies plain, tidy text with clean links."
+        case .letterboxd: return "Searches Letterboxd for a film."
+        case .imdb: return "Searches IMDb for a film or series."
+        case .changeCase: return "UPPERCASE, lowercase or Title Case."
+        case .intelligence: return "Summarize, explain, rewrite, proofread, reply."
+        case .count: return "Words, characters and lines."
+        case .shop: return "Compares prices for a product."
+        case .amazon: return "Searches Amazon for a product."
+        case .wikipedia: return "Opens Wikipedia for a person or company."
+        case .goodreads: return "Searches Goodreads for a book."
+        case .appleMusic: return "Searches Apple Music for a band, album or song."
+        case .addEvent: return "Turns a meeting into a calendar entry."
+        case .addContact: return "Turns someone’s details into a contact."
+        case .addTasks: return "Turns notes with work in them into reminders."
+        case .replies: return "Three replies to a message, written ahead."
         }
     }
 
     /// Whether this action fits the selection. `editable` means the focused field accepts
-    /// text; `clipboardHasText` means there is something for Paste Clean to paste;
-    /// `intelligence` means the on-device model is ready for the selection's language.
-    func isRelevant(_ a: TextAnalysis, editable: Bool, clipboardHasText: Bool, targetLanguage: String,
+    /// text; `clipboardHasText` means there is something for Paste Clean to paste; `translates` means
+    /// there is a language for the selection to go into; `intelligence` means the on-device model is
+    /// ready for the selection's language.
+    func isRelevant(_ a: TextAnalysis, editable: Bool, clipboardHasText: Bool, translates: Bool,
                     intelligence: Bool = false, topic: SelectionTopic? = nil, reading: SelectionReading? = nil) -> Bool {
         guard !a.isBlank else { return false }
         let small = a.trimmed.utf16.count <= TextAnalysis.detailLimit
@@ -132,13 +137,13 @@ enum ActionKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .call: return a.phone != nil
         case .maps: return a.address != nil || topic == .place
         case .calculate: return a.mathResult != nil
+        case .convert: return a.conversion != nil
         case .copy: return true
         case .search: return small && a.url == nil && a.email == nil
         case .translate:
-            guard a.hasLetters, a.url == nil, a.email == nil, a.trimmed.utf16.count <= TextAnalysis.translateLimit else { return false }
-            // Not sure which language this is (a word or two): offering Translate would guess.
-            guard let lang = a.language else { return false }
-            return !Self.sameLanguage(lang, targetLanguage)
+            // Without a language (a word or two) the recognizer is not sure, and offering Translate would guess.
+            return translates && a.language != nil && a.hasLetters && a.url == nil && a.email == nil
+                && a.conversion == nil && a.trimmed.utf16.count <= TextAnalysis.translateLimit
         case .define: return a.isDefinable
         case .pasteClean: return editable && clipboardHasText
         case .cleanCopy: return a.cleanDiffers
@@ -159,43 +164,47 @@ enum ActionKind: String, CaseIterable, Identifiable, Codable, Sendable {
 
     /// Compares base languages, so en-US and en-GB count as the same and zh-Hans and
     /// zh-Hant do not.
-    static func sameLanguage(_ a: String, _ b: String) -> Bool {
-        func key(_ code: String) -> String {
-            let parts = code.replacingOccurrences(of: "_", with: "-").lowercased().split(separator: "-")
-            guard let base = parts.first else { return code.lowercased() }
-            if base == "zh" {
-                if parts.contains("hant") || parts.contains("tw") || parts.contains("hk") { return "zh-hant" }
-                return "zh-hans"
-            }
-            return String(base)
+    static func sameLanguage(_ a: String, _ b: String) -> Bool { languageKey(a) == languageKey(b) }
+
+    static func languageKey(_ code: String) -> String {
+        let parts = code.replacingOccurrences(of: "_", with: "-").lowercased().split(separator: "-")
+        guard let base = parts.first else { return code.lowercased() }
+        if base == "zh" {
+            if parts.contains("hant") || parts.contains("tw") || parts.contains("hk") { return "zh-hant" }
+            return "zh-hans"
         }
-        return key(a) == key(b)
+        return String(base)
     }
 }
 
 /// Picks the visible actions for one selection, in the user's order.
 enum ActionPlanner {
     static func actions(order: [ActionKind], enabled: Set<ActionKind>, analysis: TextAnalysis,
-                        editable: Bool, clipboardHasText: Bool, targetLanguage: String,
+                        editable: Bool, clipboardHasText: Bool, translates: Bool,
                         intelligence: Bool = false, topic: SelectionTopic? = nil,
                         reading: SelectionReading? = nil) -> [ActionKind] {
-        let actions = order.filter {
+        order.filter {
             enabled.contains($0) && $0.isRelevant(analysis, editable: editable, clipboardHasText: clipboardHasText,
-                                                  targetLanguage: targetLanguage, intelligence: intelligence, topic: topic, reading: reading)
+                                                  translates: translates, intelligence: intelligence, topic: topic, reading: reading)
         }
-        // Maps added for a place arrives late too, so it takes the end of the row like the others.
-        guard topic == .place, analysis.address == nil else { return actions }
-        return actions.filter { $0 != .maps } + (actions.contains(.maps) ? [.maps] : [])
     }
 
-    /// Completes a stored order with every action it lacks and drops unknown ones.
+    /// What the bar shows after reading ahead found more: everything stays where it is, and what is new
+    /// comes in at the end, so no button moves under the pointer and no number changes.
+    static func extended(_ shown: [ActionKind], with planned: [ActionKind]) -> [ActionKind] {
+        shown + planned.filter { !shown.contains($0) }
+    }
+
+    /// Completes a stored order with every action it lacks and drops unknown ones. An action that is new
+    /// in this version goes after the one it follows by default, not to the end of the user's order.
     static func normalized(_ stored: [String]) -> [ActionKind] {
-        var seen = Set<ActionKind>()
         var result: [ActionKind] = []
-        for id in stored {
-            if let kind = ActionKind(rawValue: id), seen.insert(kind).inserted { result.append(kind) }
+        for kind in stored.compactMap(ActionKind.init(rawValue:)) where !result.contains(kind) { result.append(kind) }
+        guard !result.isEmpty else { return ActionKind.defaultOrder }
+        for (index, kind) in ActionKind.defaultOrder.enumerated() where !result.contains(kind) {
+            let before = index > 0 ? result.firstIndex(of: ActionKind.defaultOrder[index - 1]) : nil
+            result.insert(kind, at: before.map { $0 + 1 } ?? 0)
         }
-        for kind in ActionKind.defaultOrder where !seen.contains(kind) { result.append(kind) }
         return result
     }
 }

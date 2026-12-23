@@ -21,18 +21,18 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
-	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>Inkbar adds the tasks it finds in your selection to Reminders when you ask it to.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Soroush Yousefpour</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Inkbar adds the tasks it finds in your selection to Reminders when you ask it to.</string>
 </dict>
 </plist>

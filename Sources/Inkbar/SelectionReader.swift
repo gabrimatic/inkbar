@@ -70,6 +70,14 @@ struct EventDraft: Equatable, Sendable {
     var end: Date
     var allDay: Bool
     var place: String
+
+    /// "Thu, Dec 24, 2026 at 12:30 PM to 1:30 PM", or the day alone.
+    var when: String {
+        let first = start.formatted(Date.FormatStyle(date: .abbreviated, time: allDay ? .omitted : .shortened).weekday(.abbreviated))
+        return allDay ? first : "\(first) to \(end.formatted(date: .omitted, time: .shortened))"
+    }
+
+    var summary: String { ([title, when] + (place.isEmpty ? [] : [place])).joined(separator: ", ") }
 }
 
 struct ContactDraft: Equatable, Sendable {
@@ -78,6 +86,9 @@ struct ContactDraft: Equatable, Sendable {
     var company: String
     var emails: [String]
     var phones: [String]
+
+    var work: String { [role, company].filter { !$0.isEmpty }.joined(separator: ", ") }
+    var summary: String { ([name, work] + emails + phones).filter { !$0.isEmpty }.joined(separator: "\n") }
 }
 
 /// One ready answer in a card, with the label its row shows.
@@ -121,7 +132,7 @@ enum SelectionReader {
 
     /// The selection is worth reading: the model takes its language and it fits the context window.
     static func canRead(_ a: TextAnalysis) -> Bool {
-        a.hasLetters && a.url == nil && a.email == nil && a.phone == nil && a.mathResult == nil
+        a.hasLetters && a.url == nil && a.email == nil && a.phone == nil && a.mathResult == nil && a.conversion == nil
             && a.trimmed.utf16.count <= TextAnalysis.detailLimit && Intelligence.supports(language: a.language)
     }
 

@@ -1,22 +1,33 @@
+import AppKit
 @preconcurrency import CoreFoundation
 import CoreGraphics
-import Foundation
 import os
 
 /// What the key tap must know to decide on a key without touching the main actor. The controller
 /// copies it here whenever the bar, its card or its settings change; the tap reads the latest copy.
 struct KeyGate: Equatable, Sendable {
+    /// Goes up with every bar, so a bar that a key has closed stays closed for the keys right behind it.
+    var session = 0
     var visible = false
+    /// macOS or a menu of the card has the keyboard for a moment: every key is theirs.
+    var suspended = false
     var cardOpen = false
     var feedbackOpen = false
     var numberKeys = false
     var actionCount = 0
-    var cardOptionCount = 0
+    /// Rows in the open card that the number and arrow keys pick from.
+    var rowCount = 0
+    /// The open card has a text that Command-C copies.
+    var cardHasText = false
+    /// The key that types C in the current keyboard layout.
+    var copyKey: Int64 = 8
+    /// The user's own shortcut for the bar: never ours to act on here.
+    var shortcut: KeyCombo?
 }
 
 /// What a key means to the bar. Decided on the tap's thread, carried out on the main thread.
 enum KeyDecision: Equatable, Sendable {
-    /// The bar is not showing: not ours.
+    /// Not ours.
     case pass
     /// Typing: let it through to the app and close the bar.
     case dismissAndPass
@@ -24,36 +35,48 @@ enum KeyDecision: Equatable, Sendable {
     case close
     /// A number key for the bar's action at this zero-based index: swallowed.
     case action(Int)
-    /// A number key for the open card's choice at this zero-based index: swallowed.
-    case cardOption(Int)
-    /// A number key with nothing behind it while number keys are live: swallowed, nothing happens.
+    /// A number key for the open card's row at this zero-based index: swallowed.
+    case row(Int)
+    /// The arrow keys in a card with rows: swallowed, moves the highlight.
+    case move(Int)
+    /// Return in a card: swallowed, presses its main button or the highlighted row.
+    case confirm
+    /// Command-C in a card with a text: swallowed, copies that text.
+    case copyCard
+    /// The left arrow in a card: swallowed, one step back.
+    case back
+    /// Swallowed, and nothing happens: a number with nothing behind it.
     case ignore
 
-    var swallows: Bool {
-        switch self {
-        case .pass, .dismissAndPass: false
-        case .close, .action, .cardOption, .ignore: true
-        }
-    }
+    var swallows: Bool { self != .pass && self != .dismissAndPass }
+    var closes: Bool { self == .close || self == .dismissAndPass }
 }
 
 enum KeyRouting {
-    static let escape: Int64 = 53
+    private static let escape: Int64 = 53, enter: Set<Int64> = [36, 76]
+    private static let left: Int64 = 123, down: Int64 = 125, up: Int64 = 126
 
     /// Pure: the same answer for the same key and gate, on any thread. While the bar is visible, a
-    /// digit that maps to an action or a card choice is always swallowed, so it can never be typed
-    /// into the document and replace the selection.
+    /// digit that maps to an action or a card row is always swallowed, so it can never be typed
+    /// into the document and replace the selection. So is Return while a card is open.
     static func decide(keyCode: Int64, modifiers: CGEventFlags, gate: KeyGate) -> KeyDecision {
-        guard gate.visible else { return .pass }
-        if keyCode == escape { return .close }
-        let plain = modifiers.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
+        guard gate.visible, !gate.suspended else { return .pass }
+        if let shortcut = gate.shortcut, Int64(shortcut.keyCode) == keyCode, shortcut.matches(modifiers) { return .pass }
+        let held = modifiers.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+        let plain = held.isEmpty
+        // Command-Option-Escape is Force Quit, not ours.
+        if keyCode == escape, held.isSubset(of: .maskShift) { return .close }
         if gate.numberKeys, plain, let digit = digit(forKeyCode: keyCode) {
             if !gate.cardOpen, !gate.feedbackOpen, digit <= min(9, gate.actionCount) { return .action(digit - 1) }
-            // In a card with choices, number keys pick a choice.
-            if gate.cardOpen, digit <= gate.cardOptionCount { return .cardOption(digit - 1) }
-            // A digit with no action or choice behind it is swallowed too: while number keys are live
-            // it must never be typed over the selection.
+            if gate.cardOpen, digit <= gate.rowCount { return .row(digit - 1) }
+            // While number keys are live a digit must never be typed over the selection.
             return .ignore
+        }
+        if gate.cardOpen {
+            if plain, enter.contains(keyCode) { return .confirm }
+            if held == .maskCommand, keyCode == gate.copyKey, gate.cardHasText { return .copyCard }
+            if plain, gate.rowCount > 0, keyCode == up || keyCode == down { return .move(keyCode == up ? -1 : 1) }
+            if plain, keyCode == left { return .back }
         }
         // Anything else is typing: let it through and get out of the way.
         return .dismissAndPass
@@ -77,6 +100,11 @@ final class KeyTapCore: @unchecked Sendable {
     private struct State {
         var gate = KeyGate()
         var wanted = false
+        /// The bar that a key has already closed. The main thread may not have caught up yet.
+        var closedSession = -1
+        /// Keys whose press was swallowed and that are still down. Their repeats and their release are
+        /// swallowed too, also after the bar has gone, so no part of the key reaches the document.
+        var held = Set<Int64>()
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -85,17 +113,17 @@ final class KeyTapCore: @unchecked Sendable {
     private var loop: CFRunLoop?
 
     /// Set once, before `start()`. Each is called on the tap's thread.
-    var onDecision: (@Sendable (KeyDecision) -> Void)?
+    var onDecision: (@Sendable (KeyDecision, Int) -> Void)?
     var onRecovered: (@Sendable () -> Void)?
     var onFailed: (@Sendable () -> Void)?
 
     var isOn: Bool { port.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
     var isWanted: Bool { state.withLock { $0.wanted } }
-    /// The tap's run loop is not the main run loop.
-    var runsOffMainThread: Bool { loop.map { $0 !== CFRunLoopGetMain() } ?? false }
+    var heldKeys: Set<Int64> { state.withLock { $0.held } }
 
     func setGate(_ gate: KeyGate) { state.withLock { $0.gate = gate } }
     func setWanted(_ wanted: Bool) { state.withLock { $0.wanted = wanted } }
+    func forgetHeldKeys() { state.withLock { $0.held = [] } }
 
     /// Creates the port, switched off, and the thread whose run loop serves it. False when the
     /// system refuses the tap.
@@ -106,8 +134,8 @@ final class KeyTapCore: @unchecked Sendable {
             let core = Unmanaged<KeyTapCore>.fromOpaque(refcon).takeUnretainedValue()
             return core.handle(type: type, event: event) ? nil : Unmanaged.passUnretained(event)
         }
-        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                           eventsOfInterest: CGEventMask(1 << CGEventType.keyDown.rawValue),
+        let events = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue)
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: events,
                                            callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
         CGEvent.tapEnable(tap: port, enable: false)
         let source = CFMachPortCreateRunLoopSource(nil, port, 0)
@@ -122,7 +150,7 @@ final class KeyTapCore: @unchecked Sendable {
             CFRunLoopRun()
             CFRunLoopRemoveSource(current, source, .commonModes)
         }
-        thread.name = "info.gabrimatic.inkbar.keytap"
+        thread.name = "\(AppFacts.bundleID).keytap"
         thread.qualityOfService = .userInteractive
         thread.start()
         ready.wait()
@@ -140,6 +168,7 @@ final class KeyTapCore: @unchecked Sendable {
         CGEvent.tapEnable(tap: port, enable: false)
         CFMachPortInvalidate(port)
         if let loop { CFRunLoopStop(loop) }
+        self.port = nil
     }
 
     /// Runs on the tap's thread. True to swallow the event.
@@ -151,12 +180,36 @@ final class KeyTapCore: @unchecked Sendable {
             CGEvent.tapEnable(tap: port, enable: true)
             if CGEvent.tapIsEnabled(tap: port) { onRecovered?() } else { onFailed?() }
             return false
-        case .keyDown:
-            let gate = state.withLock { $0.gate }
-            let decision = KeyRouting.decide(keyCode: event.getIntegerValueField(.keyboardEventKeycode),
-                                             modifiers: event.flags, gate: gate)
-            if decision != .pass { onDecision?(decision) }
+        case .keyDown where !KeySynth.isOwn(event):
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            let flags = event.flags
+            let (decision, session) = state.withLock { state -> (KeyDecision, Int) in
+                let gate = state.gate
+                if isRepeat, state.held.contains(code) {
+                    // Held arrow keys keep moving the highlight. Any other key held down counts once.
+                    if gate.session != state.closedSession, case .move(let step) = KeyRouting.decide(keyCode: code, modifiers: flags, gate: gate) {
+                        return (.move(step), gate.session)
+                    }
+                    return (.ignore, gate.session)
+                }
+                guard gate.session != state.closedSession else { return (.pass, gate.session) }
+                let decision = KeyRouting.decide(keyCode: code, modifiers: flags, gate: gate)
+                if decision.swallows { state.held.insert(code) } else { state.held.remove(code) }
+                if decision.closes { state.closedSession = gate.session }
+                return (decision, gate.session)
+            }
+            if decision != .pass, decision != .ignore { onDecision?(decision, session) }
             return decision.swallows
+        case .keyUp where !KeySynth.isOwn(event):
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            let (ours, done) = state.withLock { state -> (Bool, Bool) in
+                let ours = state.held.remove(code) != nil
+                return (ours, !state.wanted && state.held.isEmpty)
+            }
+            // The bar is gone and so is the last key it took.
+            if done { setEnabled(false) }
+            return ours
         default:
             return false
         }
@@ -172,24 +225,19 @@ final class KeyTapCore: @unchecked Sendable {
 /// main thread, so a busy main thread delays the action and never lets a key leak.
 @MainActor
 final class KeyTap {
-    /// Carries out a decision on the main thread.
-    var handler: ((KeyDecision) -> Void)?
+    /// Carries out a decision on the main thread, for the bar of this session.
+    var handler: ((KeyDecision, Int) -> Void)?
     /// The tap had been switched off by the system and is on again.
     var onRecovered: (() -> Void)?
     /// The tap was switched off and could not be turned back on.
     var onFailed: (() -> Void)?
-    private let core = KeyTapCore()
+    private var core = KeyTapCore()
 
-    /// The tap's port.
-    var port: CFMachPort? { core.port }
-    /// The tap exists and is switched on.
-    var isOn: Bool { core.isOn }
-    /// The tap is served by a thread other than the main one.
-    var runsOffMainThread: Bool { core.runsOffMainThread }
+    init() { connect() }
 
-    init() {
-        core.onDecision = { [weak self] decision in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handler?(decision) } }
+    private func connect() {
+        core.onDecision = { [weak self] decision, session in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handler?(decision, session) } }
         }
         core.onRecovered = { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.onRecovered?() } }
@@ -206,11 +254,22 @@ final class KeyTap {
 
     /// Enables the tap, creating it on first use. Returns false when the system refuses it or it
     /// does not come on.
-    func enable() -> Bool {
-        guard core.start() else { return false }
-        core.setWanted(true)
-        core.setEnabled(true)
-        return core.isOn
+    func enable(_ gate: KeyGate) -> Bool {
+        for attempt in 0..<2 {
+            core.setGate(gate)
+            if core.start() {
+                core.setWanted(true)
+                core.setEnabled(true)
+                if core.isOn { return true }
+            }
+            // A tap made before the permission was taken away and given back never comes on again.
+            guard attempt == 0 else { break }
+            core.shutdown()
+            core = KeyTapCore()
+            connect()
+        }
+        core.setWanted(false)
+        return false
     }
 
     /// Turns the tap back on if the system switched it off (the callback answers from its own
@@ -222,8 +281,25 @@ final class KeyTap {
         if core.isOn { onRecovered?() } else { onFailed?() }
     }
 
+    /// The bar is gone. A key it took that is still held down keeps the tap on until its release, so the
+    /// key's repeats never reach the document.
     func disable() {
         core.setWanted(false)
-        core.setEnabled(false)
+        if core.heldKeys.isEmpty { core.setEnabled(false) } else { releaseWhenUp() }
+    }
+
+    private func releaseWhenUp() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.core.isWanted, !self.core.heldKeys.isEmpty else { return }
+                // The release went missing (secure input came on, for example): the keyboard knows.
+                if self.core.heldKeys.contains(where: { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0)) }) {
+                    self.releaseWhenUp()
+                } else {
+                    self.core.forgetHeldKeys()
+                    self.core.setEnabled(false)
+                }
+            }
+        }
     }
 }

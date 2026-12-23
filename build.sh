@@ -9,7 +9,7 @@ TARGET=arm64-apple-macos26.0
 FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework ServiceManagement -framework Carbon
   -framework ApplicationServices -framework NaturalLanguage -framework Translation -framework FoundationModels
   -framework AppIntents -framework EventKit)
-LIB_SOURCES=(${(f)"$(ls Sources/Inkbar/*.swift | grep -v '/main.swift$')"} Sources/Shared/*.swift)
+SOURCES=(Sources/Inkbar/*.swift Sources/Kit/*.swift Sources/Shared/*.swift)
 APP_FLAGS=(-D INKBAR_APP)
 
 APP=build/Inkbar.app
@@ -34,9 +34,9 @@ intents_metadata() { # <module> <binary> <output dir> <sources...>
 }
 CONST_FLAGS=(-Xfrontend -const-gather-protocols-file -Xfrontend "${PWD}/scripts/appintents-protocols.json")
 
-swiftc -O -wmo -swift-version 6 -target $TARGET -module-name Inkbar $APP_FLAGS $FRAMEWORKS Sources/Inkbar/*.swift Sources/Shared/*.swift \
+swiftc -O -wmo -swift-version 6 -target $TARGET -module-name Inkbar $APP_FLAGS $FRAMEWORKS $SOURCES \
   -o "$APP/Contents/MacOS/Inkbar" -emit-const-values-path build/meta/Inkbar.swiftconstvalues $CONST_FLAGS
-intents_metadata Inkbar "$APP/Contents/MacOS/Inkbar" "$APP/Contents/Resources" Sources/Inkbar/*.swift Sources/Shared/*.swift
+intents_metadata Inkbar "$APP/Contents/MacOS/Inkbar" "$APP/Contents/Resources" $SOURCES
 
 # The Control Center control: a sandboxed WidgetKit extension inside the app.
 swiftc -O -wmo -swift-version 6 -target $TARGET -module-name InkbarControls -parse-as-library -application-extension \
@@ -54,7 +54,7 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 # The icon tool compiles with the app's own mark, so the icon and the menu bar image are one drawing.
 # It writes an Icon Composer document, and actool turns that into Assets.car and AppIcon.icns. actool needs
 # absolute paths: its helper process keeps the working directory of whichever run started it.
-swiftc -parse-as-library -target $TARGET Sources/Inkbar/BrandMark.swift scripts/make-icon.swift -o build/make-icon
+swiftc -parse-as-library -target $TARGET Sources/Kit/Mark.swift Sources/Inkbar/BrandMark.swift scripts/make-icon.swift -o build/make-icon
 build/make-icon build/AppIcon.icon
 xcrun actool "$PWD/build/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" --output-format human-readable-text --warnings --errors \
   --output-partial-info-plist "$PWD/build/icon-info.plist" --app-icon AppIcon --include-all-app-icons --enable-on-demand-resources NO \
@@ -63,10 +63,10 @@ xcrun actool "$PWD/build/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" 
 [[ -f "$APP/Contents/Resources/Assets.car" ]] || { cat build/actool.log >&2; echo "error: the app icon did not compile" >&2; exit 1; }
 rm -rf build/AppIcon.icon build/make-icon build/actool.log build/icon-info.plist build/meta
 
-# Signing. INKBAR_SIGN_IDENTITY names a code-signing identity in the keychain, or "-" for ad hoc, which is what
-# releases use. A stable identity keeps the Accessibility grant across rebuilds (the designated requirement names
-# the certificate, not the binary hash). Unset, the build uses the identity named below when the keychain has
-# it and signs ad hoc otherwise.
+# Signing. INKBAR_SIGN_IDENTITY names a code-signing identity in the keychain, or "-" for ad hoc. A stable
+# identity keeps the Accessibility grant across rebuilds (the designated requirement names the certificate, not
+# the binary hash). Unset, the build uses the release identity named below when the keychain has it and signs
+# ad hoc otherwise.
 IDENTITY="${INKBAR_SIGN_IDENTITY:-Gabrimatic Local Signing}"
 if [[ "$IDENTITY" != "-" ]] && ! security find-identity -p codesigning | grep -qF "\"$IDENTITY\""; then
   [[ -n "${INKBAR_SIGN_IDENTITY:-}" ]] && { echo "error: signing identity \"$IDENTITY\" not found in the keychain" >&2; exit 1; }
