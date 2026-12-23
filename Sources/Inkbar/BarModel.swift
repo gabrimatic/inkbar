@@ -107,7 +107,7 @@ final class BarModel {
         /// The answer to a sum or an amount, whole at once.
         static func answer(_ text: String, copy: String) -> Note { Note(text: text, copy: copy, room: 34) }
         /// What reading ahead has written so far.
-        static func written(_ text: String) -> Note { Note(text: text, copy: text, room: 110) }
+        static func written(_ text: String) -> Note { Note(text: text, copy: text, room: 120) }
     }
 
     var actions: [ActionKind] = []

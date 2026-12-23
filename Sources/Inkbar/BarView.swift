@@ -252,18 +252,17 @@ private struct NoteView: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         Button(action: copy) {
-            Text(note.text)
-                .font(Look.font(13))
-                .foregroundStyle(Look.text)
-                .multilineTextAlignment(.leading)
-                .lineLimit(6)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: BarMetrics.noteWidth - 26, alignment: .leading)
-                .fixedSize()
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .background(shape.fill(Look.fill.opacity(hovering ? 1 : 0)))
-                .contentShape(Rectangle())
+            WrapAt(width: BarMetrics.noteWidth - 26) {
+                Text(note.text)
+                    .font(Look.font(13))
+                    .foregroundStyle(Look.text)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(6)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .background(shape.fill(Look.fill.opacity(hovering ? 1 : 0)))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .directed(by: note.text)
@@ -273,6 +272,21 @@ private struct NoteView: View {
         .modifier(BarSurface(shape: shape, model: model))
         .accessibilityLabel(note.text)
         .accessibilityHint("Copies this.")
+    }
+}
+
+/// Lays text out as wide as it needs, up to a width where it wraps, and as tall as the wrapped lines are.
+/// `fixedSize` measures the height before the wrap, which cuts long text off.
+private struct WrapAt: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        return text.sizeThatFits(ProposedViewSize(width: min(text.sizeThatFits(.unspecified).width, width), height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
